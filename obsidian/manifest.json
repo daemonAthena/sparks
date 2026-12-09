@@ -1,0 +1,9 @@
+{
+  "id": "sparks",
+  "name": "Sparks",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Run the sparks worldbuilding CLI (describe, restructure, commit, scrape, catch) on the current note from a ribbon menu.",
+  "author": "Cecìl",
+  "isDesktopOnly": true
+}

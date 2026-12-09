@@ -1,0 +1,36 @@
+.sparks-output {
+  font-size: var(--font-smaller);
+  font-family: var(--font-monospace);
+  white-space: pre-wrap;
+  background: var(--background-primary-alt);
+  border-radius: var(--radius-s);
+  padding: 8px 10px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+.sparks-section {
+  margin: 12px 0 4px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: var(--font-smallest);
+}
+/* Stack each setting vertically: label/description on top, input below. */
+.sparks-pane .setting-item {
+  flex-direction: column;
+  align-items: stretch;
+}
+.sparks-pane .setting-item-info {
+  margin-right: 0;
+}
+.sparks-pane .setting-item-control {
+  width: 100%;
+  justify-content: flex-start;
+}
+.sparks-pane .setting-item-control input,
+.sparks-pane .setting-item-control textarea,
+.sparks-pane .setting-item-control select {
+  width: 100%;
+}

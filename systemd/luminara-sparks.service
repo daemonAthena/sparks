@@ -1,0 +1,6 @@
+[Unit]
+Description=Luminara spark watchers (AZGAAR map + Discord)
+
+[Service]
+Type=oneshot
+ExecStart=@SPARKS@ catch

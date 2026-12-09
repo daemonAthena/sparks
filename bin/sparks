@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# sparks — single entry point for the Luminara capture + description pipeline.
+# Locates its Python library from (in order): $SPARKS_DIR, ~/.local/lib/sparks,
+# /usr/lib/sparks, or the dev checkout ~/Programming/Vibe Code/chronicler.
+
+set -uo pipefail
+
+PY="${PYTHON:-/usr/bin/python3}"
+
+DIR=""
+for d in "${SPARKS_DIR:-}" "$HOME/.local/lib/sparks" "/usr/lib/sparks" \
+         "$HOME/Programming/Vibe Code/chronicler"; do
+  [[ -n "$d" && -f "$d/infer.py" ]] && { DIR="$d"; break; }
+done
+[[ -z "$DIR" ]] && { echo "sparks: cannot locate the sparks library (set SPARKS_DIR)" >&2; exit 1; }
+
+VAULT="${SPARKS_VAULT:-$HOME/Documents/Chronicler/Luminara-Chronicler-Vault}"
+S="$VAULT/.sparks"
+
+usage() {
+  cat <<'EOF'
+sparks — Luminara capture + description
+
+  sparks catch                map + Discord notes -> sparks (diff only)
+  sparks catch map            map watcher alone
+  sparks catch discord        Discord watcher alone
+
+  sparks regenerate           rebuild all sparks from the current map
+  sparks dryrun               preview what would change (writes nothing)
+
+  sparks describe <City>      write an AI description (merges; --replace starts fresh)
+  sparks describe <City> -d   print it without writing
+  sparks describe <City> -a 'DIRECTION'   extra guidance to the AI
+  sparks describe <X> --discord <user-id> [--days N] [--grep T]   use a DM chat as source
+  sparks describe <X> --note <title> [--grep T]   reference a canon note as source
+  sparks describe             AI description for every city (writes)
+  sparks describe -d          every city, print only
+
+  sparks scrape <user-id> [--days N]   recover a DM chat with that user
+
+  sparks commit <name>          append a spark's description back into the map
+  sparks restructure <name> [-d]   reorganize a description into cleaner paragraphs
+
+  sparks list                 what's captured + how many have descriptions
+  sparks timer <on|off|show>  manage the automatic catch timer
+EOF
+}
+
+cmd="${1:-}"
+[[ -n "$cmd" ]] && shift
+
+case "$cmd" in
+  catch)
+    case "${1:-}" in
+      map) "$PY" "$DIR/spark_watch.py" ;;
+      discord) "$PY" "$DIR/discord_watch.py" ;;
+      "") "$PY" "$DIR/spark_watch.py"; "$PY" "$DIR/discord_watch.py" ;;
+      *) echo "sparks catch [map|discord]  (no arg = both)" >&2; exit 1 ;;
+    esac
+    ;;
+
+  regenerate)
+    "$PY" "$DIR/spark_watch.py" --backfill
+    ;;
+
+  dryrun)
+    "$PY" "$DIR/spark_watch.py" --dry-run
+    "$PY" "$DIR/discord_watch.py" --dry-run
+    ;;
+
+  describe)
+    dry=0
+    name=""
+    extra=""
+    discord=""
+    days=""
+    greps=()
+    notes=()
+    vault=""
+    model=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -d|--dry) dry=1 ;;
+        --replace) replace=1 ;;
+        -a|--add)
+          extra="${2:-}"
+          [[ -z "$extra" ]] && { echo "sparks describe -a needs a prompt string" >&2; exit 1; }
+          shift
+          ;;
+        --discord)
+          discord="${2:-}"
+          [[ -z "$discord" ]] && { echo "sparks describe --discord needs a user id" >&2; exit 1; }
+          shift
+          ;;
+        --days) days="${2:-}"; shift ;;
+        --grep) greps+=("${2:-}"); shift ;;
+        --note) notes+=("${2:-}"); shift ;;
+        --vault) vault="${2:-}"; shift ;;
+        --model) model="${2:-}"; shift ;;
+        -*) echo "unknown flag: $1" >&2; exit 1 ;;
+        *) name="$1" ;;
+      esac
+      shift
+    done
+
+    if [[ -n "$discord" && -z "$name" ]]; then
+      echo "sparks describe --discord needs a single target name" >&2; exit 1
+    fi
+
+    infer_args=()
+    [[ "$dry" -eq 0 ]] && infer_args+=("--write")
+    [[ "${replace:-0}" -eq 1 ]] && infer_args+=("--replace")
+    [[ -n "$extra" ]] && infer_args+=("--add" "$extra")
+    [[ -n "$discord" ]] && infer_args+=("--discord" "$discord")
+    [[ -n "$days" ]] && infer_args+=("--days" "$days")
+    for g in "${greps[@]}"; do infer_args+=("--grep" "$g"); done
+    for n in "${notes[@]}"; do infer_args+=("--note" "$n"); done
+    [[ -n "$vault" ]] && infer_args+=("--vault" "$vault")
+    [[ -n "$model" ]] && infer_args+=("--model" "$model")
+
+    if [[ -n "$name" ]]; then
+      "$PY" "$DIR/infer.py" "$name" "${infer_args[@]}"
+    else
+      shopt -s nullglob
+      for f in "$S"/*/Locations/Cities/*.md; do
+        n="$(basename "$f" .md)"
+        echo "▸ $n"
+        "$PY" "$DIR/infer.py" "$n" "${infer_args[@]}"
+      done
+    fi
+    ;;
+
+  scrape)
+    user="${1:-}"
+    [[ -z "$user" ]] && { echo "sparks scrape <user-id> [--days N] (default 7 days)" >&2; exit 1; }
+    shift
+    "$PY" "$DIR/discord_scrape.py" --user "$user" "$@"
+    ;;
+
+  commit)
+    name="${1:-}"
+    [[ -z "$name" ]] && { echo "sparks commit <name> [--dry-run]" >&2; exit 1; }
+    shift
+    "$PY" "$DIR/map_commit.py" "$name" "$@"
+    ;;
+
+  restructure)
+    name="${1:-}"
+    [[ -z "$name" ]] && { echo "sparks restructure <name> [-d] [--vault DIR] [--model M]" >&2; exit 1; }
+    shift
+    dry=0
+    vault=""
+    model=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -d|--dry) dry=1 ;;
+        --vault) vault="${2:-}"; shift ;;
+        --model) model="${2:-}"; shift ;;
+      esac
+      shift
+    done
+    args=(--restructure)
+    [[ "$dry" -eq 0 ]] && args+=(--write)
+    [[ -n "$vault" ]] && args+=(--vault "$vault")
+    [[ -n "$model" ]] && args+=(--model "$model")
+    "$PY" "$DIR/infer.py" "$name" "${args[@]}"
+    ;;
+
+  list)
+    total=$(find "$S" -name '*.md' -not -path '*/.obsidian/*' 2>/dev/null | wc -l)
+    echo "total sparks: $total"
+    for t in Cities States Cultures Religions Geography _unfiled; do
+      n=$(find "$S" -path "*/$t/*.md" 2>/dev/null | wc -l)
+      [[ "$n" -gt 0 ]] && echo "  $t: $n"
+    done
+    with_desc=$(grep -rl '## Description' "$S" 2>/dev/null | wc -l)
+    echo "with AI description: $with_desc / $total"
+    ;;
+
+  timer)
+    case "${1:-}" in
+      on) systemctl --user enable --now luminara-sparks.timer ;;
+      off) systemctl --user disable --now luminara-sparks.timer ;;
+      show|status|"") systemctl --user status luminara-sparks.timer --no-pager ;;
+      *) echo "sparks timer <on|off|show>" >&2; exit 1 ;;
+    esac
+    ;;
+
+  ""|-h|--help|help)
+    usage
+    ;;
+  *)
+    echo "unknown command: $cmd" >&2
+    usage
+    exit 1
+    ;;
+esac

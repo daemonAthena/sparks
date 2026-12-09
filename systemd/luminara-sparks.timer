@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Luminara spark watchers periodically
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=15min
+Unit=luminara-sparks.service
+
+[Install]
+WantedBy=timers.target
