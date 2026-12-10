@@ -4,6 +4,9 @@ const {
   Notice,
   Setting,
   PluginSettingTab,
+  Modal,
+  setIcon,
+  MarkdownRenderer,
 } = require("obsidian");
 const { exec } = require("child_process");
 const fs = require("fs");
@@ -35,11 +38,71 @@ function splitList(s) {
   return String(s || "").split(",").map((x) => x.trim()).filter(Boolean);
 }
 
+function voicesDir() {
+  return process.env.SPARKS_VOICES_DIR ||
+    path.join(process.env.HOME, ".local", "share", "sparks", "voices");
+}
+function voicePath(name) {
+  return path.join(voicesDir(), name + ".md");
+}
+function listVoices() {
+  try {
+    return fs.readdirSync(voicesDir())
+      .filter((f) => f.endsWith(".md"))
+      .map((f) => f.slice(0, -3))
+      .sort();
+  } catch (e) {
+    return [];
+  }
+}
+function readVoice(name) {
+  try { return fs.readFileSync(voicePath(name), "utf8"); }
+  catch (e) { return ""; }
+}
+function writeVoice(name, content) {
+  fs.mkdirSync(voicesDir(), { recursive: true });
+  fs.writeFileSync(voicePath(name), content, "utf8");
+}
+function deleteVoice(name) {
+  try { fs.unlinkSync(voicePath(name)); } catch (e) {}
+}
+
+function findSpark(name, canonVault) {
+  if (!canonVault) return null;
+  const low = String(name).trim().toLowerCase() + ".md";
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir); } catch (e) { return null; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry);
+      let st;
+      try { st = fs.statSync(full); } catch (e) { continue; }
+      if (st.isDirectory()) {
+        if (entry === ".obsidian") continue;
+        const found = walk(full);
+        if (found) return found;
+      } else if (entry.toLowerCase() === low) {
+        return full;
+      }
+    }
+    return null;
+  };
+  for (const dirName of ["sparks", ".sparks"]) {
+    const base = path.join(canonVault, dirName);
+    if (fs.existsSync(base)) {
+      const found = walk(base);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function buildCommand(state, settings) {
   const target = String(state.target || "").trim();
   const parts = [settings.sparksCmd];
   const v = settings.canonVault ? shq(settings.canonVault) : null;
   const model = settings.modelApi.trim() ? shq(settings.modelApi.trim()) : null;
+  const voice = state.voice ? shq(state.voice) : null;
 
   switch (state.action) {
     case "describe":
@@ -54,6 +117,7 @@ function buildCommand(state, settings) {
       for (const g of splitList(state.grep)) parts.push("--grep", shq(g));
       if (v) parts.push("--vault", v);
       if (model) parts.push("--model", model);
+      if (voice) parts.push("--voice", voice);
       break;
 
     case "restructure":
@@ -61,6 +125,7 @@ function buildCommand(state, settings) {
       if (state.dry) parts.push("-d");
       if (v) parts.push("--vault", v);
       if (model) parts.push("--model", model);
+      if (voice) parts.push("--voice", voice);
       break;
 
     case "commit":
@@ -69,8 +134,189 @@ function buildCommand(state, settings) {
       if (v) parts.push("--vault", v);
       if (settings.mapData) parts.push("--map-data", shq(settings.mapData));
       break;
+
+    case "promote":
+      parts.push("promote", shq(target));
+      if (state.dry) parts.push("--dry-run");
+      if (v) parts.push("--vault", v);
+      break;
+
+    case "capture":
+      parts.push("capture", shq(target));
+      if (state.dry) parts.push("--dry-run");
+      if (v) parts.push("--vault", v);
+      break;
   }
   return parts.join(" ");
+}
+
+class PromptModal extends Modal {
+  constructor(app, title, placeholder, onSubmit) {
+    super(app);
+    this.promptTitle = title;
+    this.promptPlaceholder = placeholder;
+    this.onSubmit = onSubmit;
+    this.input = null;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.titleEl.setText(this.promptTitle);
+    this.input = contentEl.createEl("input", {
+      type: "text",
+      placeholder: this.promptPlaceholder,
+      cls: "sparks-prompt-input",
+    });
+    this.input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") this.submit();
+    });
+    const btnRow = contentEl.createEl("div", { cls: "sparks-prompt-btns" });
+    const ok = btnRow.createEl("button", { text: "Add" });
+    ok.classList.add("mod-cta");
+    ok.addEventListener("click", () => this.submit());
+    const cancel = btnRow.createEl("button", { text: "Cancel" });
+    cancel.addEventListener("click", () => this.close());
+    requestAnimationFrame(() => this.input && this.input.focus());
+  }
+
+  submit() {
+    const v = String((this.input && this.input.value) || "").trim();
+    this.close();
+    if (v && this.onSubmit) this.onSubmit(v);
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+class VoiceManagerModal extends Modal {
+  constructor(app, plugin, onChanged) {
+    super(app);
+    this.plugin = plugin;
+    this.onChanged = onChanged;
+    this.selected = null;
+    this.voices = [];
+    this.textarea = null;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.modalEl.addClass("sparks-voice-modal");
+    this.titleEl.setText("Manage voice profiles");
+
+    this.root = contentEl.createEl("div", { cls: "sparks-voice-cols" });
+    this.listCol = this.root.createEl("div", { cls: "sparks-voice-list" });
+    this.editCol = this.root.createEl("div", { cls: "sparks-voice-edit" });
+
+    this.renderList();
+    this.renderEditor();
+  }
+
+  renderList() {
+    this.listCol.empty();
+    this.voices = listVoices();
+    if (!this.selected || !this.voices.includes(this.selected)) {
+      this.selected = this.voices[0] || null;
+    }
+
+    for (const name of this.voices) {
+      const row = this.listCol.createEl("div", {
+        cls: "sparks-voice-item" + (name === this.selected ? " is-active" : ""),
+        text: name,
+      });
+      row.addEventListener("click", () => {
+        this.selected = name;
+        this.renderList();
+        this.renderEditor();
+      });
+    }
+
+    const addRow = this.listCol.createEl("div", { cls: "sparks-voice-add" });
+    const addBtn = addRow.createEl("button", { text: "Add voice" });
+    addBtn.classList.add("mod-cta");
+    addBtn.addEventListener("click", () => {
+      new PromptModal(this.app, "New voice profile", "voice name",
+        (name) => this.createVoice(name)).open();
+    });
+  }
+
+  createVoice(name) {
+    name = String(name || "").trim().replace(/\.md$/i, "");
+    if (!name) return;
+    if (!/^[a-z0-9_-]+$/i.test(name)) {
+      new Notice("Voice names: letters, numbers, - and _ only");
+      return;
+    }
+    if (this.voices.includes(name)) {
+      new Notice("A voice named '" + name + "' already exists");
+      return;
+    }
+    writeVoice(name,
+      "Write like " + name + ". (Replace this with a description of how the " +
+      "model should write.)");
+    this.selected = name;
+    this.renderList();
+    this.renderEditor();
+    this.emit();
+    new Notice("Added voice '" + name + "'");
+  }
+
+  renderEditor() {
+    this.editCol.empty();
+    if (!this.selected) {
+      this.editCol.createEl("p", {
+        cls: "sparks-voice-hint",
+        text: "Select a voice on the left, or add a new one.",
+      });
+      return;
+    }
+    this.editCol.createEl("h3", { text: this.selected });
+    if (this.selected === "historian") {
+      this.editCol.createEl("p", {
+        cls: "sparks-voice-note",
+        text: "This is the default voice, used whenever no specific voice is chosen.",
+      });
+    }
+    this.textarea = this.editCol.createEl("textarea", { cls: "sparks-voice-textarea" });
+    this.textarea.value = readVoice(this.selected);
+
+    const btnRow = this.editCol.createEl("div", { cls: "sparks-voice-btns" });
+    const saveBtn = btnRow.createEl("button", { text: "Save" });
+    saveBtn.classList.add("mod-cta");
+    saveBtn.addEventListener("click", () => this.save());
+    if (this.selected !== "historian") {
+      const delBtn = btnRow.createEl("button", { text: "Delete" });
+      delBtn.addEventListener("click", () => this.del());
+    }
+  }
+
+  save() {
+    if (!this.selected) return;
+    writeVoice(this.selected, this.textarea.value);
+    this.emit();
+    new Notice("Saved voice '" + this.selected + "'");
+  }
+
+  del() {
+    if (!this.selected) return;
+    deleteVoice(this.selected);
+    this.selected = null;
+    this.renderList();
+    this.renderEditor();
+    this.emit();
+    new Notice("Deleted voice");
+  }
+
+  emit() {
+    if (this.onChanged) this.onChanged();
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
 }
 
 class SparksPane extends ItemView {
@@ -81,6 +327,8 @@ class SparksPane extends ItemView {
     this.targetDirty = false;
     this.describeOnly = [];
     this.discordOnly = [];
+    this.voiceOnly = [];
+    this.voiceDropdown = null;
   }
 
   getViewType() {
@@ -105,6 +353,12 @@ class SparksPane extends ItemView {
     contentEl.empty();
     contentEl.addClass("sparks-pane");
 
+    const ctl = contentEl.createDiv({ cls: "sparks-controls" });
+    const prev = contentEl.createDiv({ cls: "sparks-preview" });
+    prev.style.display = "none";
+    this.controlsEl = ctl;
+    this.previewWrapper = prev;
+
     const s = this.plugin.settings;
     this.state = {
       action: "describe",
@@ -117,6 +371,7 @@ class SparksPane extends ItemView {
       discordId: s.discordUserId,
       days: s.days,
       grep: s.grep,
+      voice: "",
     };
 
     const intoGroup = (group, setting) => {
@@ -124,26 +379,34 @@ class SparksPane extends ItemView {
       return setting;
     };
     const sec = (group, text) => {
-      const el = contentEl.createEl("div", { cls: "sparks-section", text });
+      const el = ctl.createEl("div", { cls: "sparks-section", text });
       if (group) group.push(el);
       return el;
     };
 
     // Action (always)
-    new Setting(contentEl)
+    new Setting(ctl)
       .setName("Action")
       .addDropdown((d) => {
         d.addOption("describe", "Describe");
         d.addOption("restructure", "Restructure");
         d.addOption("commit", "Commit to map");
+        d.addOption("promote", "Promote to vault");
+        d.addOption("capture", "Capture note");
         d.setValue("describe").onChange((v) => {
           this.state.action = v;
           this.refreshVisibility();
         });
       });
 
+    new Setting(ctl).addButton((btn) =>
+      btn.setIcon("search")
+        .setButtonText("Preview spark")
+        .onClick(() => this.previewSpark())
+    );
+
     // Target (always)
-    new Setting(contentEl)
+    new Setting(ctl)
       .setName("Target spark")
       .setDesc("follows the note you're viewing")
       .addText((t) => {
@@ -154,27 +417,48 @@ class SparksPane extends ItemView {
         });
       });
 
+    const voiceSetting = intoGroup(this.voiceOnly, new Setting(ctl)
+      .setName("Voice")
+      .setDesc("prose style / persona (historian is the default)")
+      .addDropdown((d) => {
+        this.voiceDropdown = d;
+        this.populateVoiceOptions();
+        d.setValue(this.state.voice).onChange((v) => (this.state.voice = v));
+      }));
+
+    voiceSetting.controlEl.classList.add("sparks-voice-control");
+    const gear = voiceSetting.controlEl.createEl("button", {
+      cls: "clickable-icon sparks-voice-gear",
+      attr: { type: "button", "aria-label": "manage voice profiles" },
+    });
+    setIcon(gear, "gear");
+    gear.addEventListener("click", () =>
+      new VoiceManagerModal(
+        this.app, this.plugin, () => this.refreshVoiceOptions()
+      ).open()
+    );
+
     sec(this.describeOnly, "Describe options");
 
-    intoGroup(this.describeOnly, new Setting(contentEl)
+    intoGroup(this.describeOnly, new Setting(ctl)
       .setName("Replace")
       .setDesc("regenerate fresh instead of adding new sentences")
       .addToggle((t) => t.setValue(false).onChange((v) => (this.state.replace = v))));
 
-    intoGroup(this.describeOnly, new Setting(contentEl)
+    intoGroup(this.describeOnly, new Setting(ctl)
       .setName("Extra direction (-a)")
       .addTextArea((t) =>
         t.setPlaceholder("e.g. emphasise the tragedy of her legacy")
           .onChange((v) => (this.state.extra = v))));
 
-    intoGroup(this.describeOnly, new Setting(contentEl)
+    intoGroup(this.describeOnly, new Setting(ctl)
       .setName("Canon notes (--note)")
       .setDesc("comma-separated titles to reference")
       .addText((t) =>
         t.setPlaceholder("Vaeloran Coalition, Old Modellia")
           .onChange((v) => (this.state.notes = v))));
 
-    intoGroup(this.describeOnly, new Setting(contentEl)
+    intoGroup(this.describeOnly, new Setting(ctl)
       .setName("Use Discord")
       .setDesc("scrape a DM as source material")
       .addToggle((t) =>
@@ -183,7 +467,7 @@ class SparksPane extends ItemView {
           this.refreshVisibility();
         })));
 
-    intoGroup(this.discordOnly, new Setting(contentEl)
+    intoGroup(this.discordOnly, new Setting(ctl)
       .setName("Discord user id")
       .addText((t) =>
         t.setValue(s.discordUserId).onChange((v) => {
@@ -192,26 +476,26 @@ class SparksPane extends ItemView {
           this.plugin.saveSettings();
         })));
 
-    intoGroup(this.discordOnly, new Setting(contentEl)
+    intoGroup(this.discordOnly, new Setting(ctl)
       .setName("Days back")
       .addText((t) => t.setValue(s.days).onChange((v) => (this.state.days = v))));
 
-    intoGroup(this.describeOnly, new Setting(contentEl)
+    intoGroup(this.describeOnly, new Setting(ctl)
       .setName("Grep")
       .setDesc("comma-separated terms")
       .addText((t) => t.setValue(s.grep).onChange((v) => (this.state.grep = v))));
 
     sec(null, "Other");
-    new Setting(contentEl)
+    new Setting(ctl)
       .setName("Dry run")
       .setDesc("preview the command without writing")
       .addToggle((t) => t.setValue(false).onChange((v) => (this.state.dry = v)));
 
-    new Setting(contentEl).addButton((btn) =>
+    new Setting(ctl).addButton((btn) =>
       btn.setButtonText("Run").setCta().onClick(() => this.run())
     );
 
-    this.output = contentEl.createEl("pre", { cls: "sparks-output" });
+    this.output = ctl.createEl("pre", { cls: "sparks-output" });
     this.output.setText("(output will appear here)");
 
     this.refreshTarget();
@@ -220,12 +504,40 @@ class SparksPane extends ItemView {
 
   refreshVisibility() {
     const isDescribe = this.state.action === "describe";
+    const isRestructure = this.state.action === "restructure";
     for (const el of this.describeOnly) {
       el.style.display = isDescribe ? "" : "none";
+    }
+    const showVoice = isDescribe || isRestructure;
+    for (const el of this.voiceOnly) {
+      el.style.display = showVoice ? "" : "none";
     }
     const showDiscord = isDescribe && this.state.discord;
     for (const el of this.discordOnly) {
       el.style.display = showDiscord ? "" : "none";
+    }
+  }
+
+  populateVoiceOptions() {
+    const d = this.voiceDropdown;
+    if (!d) return;
+    d.selectEl.empty();
+    d.addOption("", "Historian (default)");
+    for (const v of listVoices()) {
+      if (v !== "historian") d.addOption(v, v);
+    }
+  }
+
+  refreshVoiceOptions() {
+    if (!this.voiceDropdown) return;
+    const current = this.state.voice;
+    this.populateVoiceOptions();
+    const names = listVoices();
+    if (current && names.includes(current)) {
+      this.voiceDropdown.setValue(current);
+    } else {
+      this.state.voice = "";
+      this.voiceDropdown.setValue("");
     }
   }
 
@@ -252,6 +564,51 @@ class SparksPane extends ItemView {
       this.output.setText("$ " + cmd + "\n" + (code ? "(exit " + code + ")\n\n" : "") + out);
     });
   }
+
+  previewSpark() {
+    const target = String(this.state.target || "").trim();
+    if (!target) {
+      new Notice("No target spark set");
+      return;
+    }
+    const canonVault = this.plugin.settings.canonVault;
+    const p = findSpark(target, canonVault);
+    const el = this.previewWrapper;
+    el.empty();
+
+    const bar = el.createDiv({ cls: "sparks-preview-bar" });
+    const back = bar.createEl("button", { cls: "sparks-preview-back", text: "← Back" });
+    back.addEventListener("click", () => this.exitPreview());
+    bar.createEl("span", { cls: "sparks-preview-title", text: target });
+
+    const body = el.createDiv({ cls: "sparks-preview-body markdown-preview-view" });
+    if (!p) {
+      const where = canonVault ? path.join(canonVault, "sparks") : "(canon vault unset)";
+      body.createEl("p", { cls: "sparks-preview-empty", text: "no spark found: " + target + " (looked under " + where + ")" });
+    } else {
+      try {
+        let md = fs.readFileSync(p, "utf8");
+        if (md.startsWith("---")) {
+          const idx = md.indexOf("\n---", 3);
+          if (idx !== -1) md = md.slice(idx + 4);
+        }
+        MarkdownRenderer.render(this.app, md, body, p, this);
+      } catch (e) {
+        body.createEl("p", { cls: "sparks-preview-empty", text: "error reading " + p + ": " + e.message });
+      }
+    }
+
+    this.setPreviewMode(true);
+  }
+
+  exitPreview() {
+    this.setPreviewMode(false);
+  }
+
+  setPreviewMode(on) {
+    if (this.previewWrapper) this.previewWrapper.style.display = on ? "" : "none";
+    if (this.controlsEl) this.controlsEl.style.display = on ? "none" : "";
+  }
 }
 
 class SparksSettingTab extends PluginSettingTab {
@@ -277,7 +634,7 @@ class SparksSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Canon vault")
-      .setDesc("where .sparks/ and canon articles live (the PARENT vault if this is the .sparks vault)")
+      .setDesc("where sparks/ and canon articles live (the PARENT vault if this is the sparks vault)")
       .addText((t) =>
         t.setValue(s.canonVault).onChange(async (v) => { s.canonVault = v.trim(); await save(); })
       );
@@ -303,8 +660,8 @@ class SparksSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Model / API")
-      .setDesc("override the loregen model id (blank = the loregen profile's own)")
+      .setName("Model")
+      .setDesc("model id passed via --model (blank = whatever the profile / backend defaults to)")
       .addText((t) =>
         t.setValue(s.modelApi).onChange(async (v) => { s.modelApi = v.trim(); await save(); })
       );
@@ -316,10 +673,13 @@ module.exports = class SparksPlugin extends Plugin {
     await this.loadSettings();
     if (!this.settings.canonVault) {
       let bp = vaultPath(this.app);
-      // If this vault IS the .sparks staging folder (opened as its own vault),
-      // the canon vault is its PARENT: sparks live at <parent>/.sparks/, not
-      // <.sparks>/.sparks/.
-      if (!fs.existsSync(path.join(bp, ".sparks")) && path.basename(bp) === ".sparks") {
+      // If this vault IS the sparks staging folder (opened as its own vault),
+      // the canon vault is its PARENT: sparks live at <parent>/sparks/, not
+      // <sparks>/sparks/.
+      const base = path.basename(bp);
+      if ((base === "sparks" || base === ".sparks") &&
+          !fs.existsSync(path.join(bp, "sparks")) &&
+          !fs.existsSync(path.join(bp, ".sparks"))) {
         bp = path.dirname(bp);
       }
       this.settings.canonVault = bp;

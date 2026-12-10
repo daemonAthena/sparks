@@ -22,9 +22,33 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-VAULT = os.path.expanduser("~/Documents/Chronicler/Luminara-Chronicler-Vault")
-HERMES = "hermes"
-PROFILE = "loregen"
+VAULT = os.path.expanduser(
+    os.environ.get("SPARKS_VAULT") or "~/Documents/Chronicler/Luminara-Chronicler-Vault")
+
+# --- AI backend -----------------------------------------------------------
+# "hermes" (default) shells out to the local hermes CLI; "openai" hits any
+# OpenAI-compatible chat/completions endpoint over REST, so the AI interface is
+# not tied to a local hermes install.
+HERMES = os.environ.get("SPARKS_HERMES", "hermes")
+PROFILE = os.environ.get("SPARKS_PROFILE", "")  # empty = hermes's own default profile
+AI_BACKEND = os.environ.get("SPARKS_AI", "hermes")
+OA_BASE = os.environ.get("SPARKS_AI_BASE_URL", "https://api.openai.com/v1")
+OA_KEY = os.environ.get("SPARKS_AI_KEY", "")
+OA_MODEL = os.environ.get("SPARKS_AI_MODEL", "")
+
+# --- voice / persona -------------------------------------------------------
+# A named markdown description of how the model should write. Override the
+# default by dropping a `<name>.md` into VOICES_DIR and passing --voice <name>.
+VOICES_DIR = (os.environ.get("SPARKS_VOICES_DIR")
+              or os.path.expanduser("~/.local/share/sparks/voices"))
+DEFAULT_VOICE = "historian"
+HISTORIAN_VOICE = (
+    "Write like a historian documenting a settled past: measured, precise, "
+    "restrained. Prefer plain declarative sentences; name causes and "
+    "consequences; reach for concrete detail over sentiment. Admit uncertainty "
+    "rather than inventing. Use a chronicler's vocabulary - reigns, borders, "
+    "customs, trade, faith - and let the facts carry the drama. No em dashes."
+)
 
 PROMPT = """You are writing the descriptive opening for {subject} in a worldbuilding wiki.
 
@@ -40,7 +64,6 @@ Write a description (3-5 sentences). Rules:
 - Draw connections: {focus}
 - Take creative liberties with wording. Make it vivid, concrete and specific.
 - Do NOT invent new proper nouns (people, factions, events, other places) beyond those already named above, and do not contradict any fact above.
-- Match the author's voice: mostly plain factual sentences with one or two strong lyrical lines, no em dashes.
 - Output only the description. No headings, no preamble."""
 
 
@@ -57,6 +80,12 @@ FRAME = {
     "culture": ("a culture", "infer how its way of life and values shape its "
                 "people, and what binds the cities and nations that carry it. "
                 "Read between the lines."),
+    "organization": ("an organization", "infer how it operates, what it wants, "
+                     "and how it shapes the people and places around it. Read "
+                     "between the lines."),
+    "person": ("a person", "infer their role, relationships and motivations, and "
+               "how they shape and are shaped by the world around them. Read "
+               "between the lines."),
 }
 DEFAULT_FRAME = ("a subject", "infer the connections among the given facts. "
                  "Read between the lines.")
@@ -77,7 +106,6 @@ Write ONLY genuinely new sentences that add information or detail NOT already co
 - Do NOT restate or rephrase the existing description or the raw map data (name, population, resources, religion, culture, location).
 - Prefer new angles, connections, or concrete details not yet said.
 - Do NOT invent new proper nouns. Do not contradict any fact above.
-- Match the author's voice: mostly plain factual sentences, no em dashes.
 - Output only the new sentences, nothing else."""
 
 
@@ -92,13 +120,20 @@ Reorganize these sentences into clean paragraphs grouped by topic. Rules:
 - Merge redundancy and repetition; improve transitions and flow between sentences.
 - Keep the author's wording as much as possible; edit only to group and smooth.
 - Aim for paragraphs of roughly 3-6 sentences each.
-- Match the author's voice: mostly plain factual sentences, no em dashes.
 - Do NOT invent new proper nouns.
 - Output only the reorganized description, with a blank line between paragraphs. No headings."""
 
 
+def sparks_root(vault):
+    for name in ("sparks", ".sparks"):
+        d = os.path.join(vault, name)
+        if os.path.isdir(d):
+            return d
+    return os.path.join(vault, "sparks")
+
+
 def locate_spark(name, vault):
-    cities = os.path.join(vault, ".sparks")
+    cities = sparks_root(vault)
     if not os.path.isdir(cities):
         return None
     for root, _dirs, files in os.walk(cities):
@@ -112,7 +147,7 @@ def locate_spark(name, vault):
 
 def all_spark_names(vault):
     names = set()
-    base = os.path.join(vault, ".sparks")
+    base = sparks_root(vault)
     if not os.path.isdir(base):
         return []
     for root, _dirs, files in os.walk(base):
@@ -147,8 +182,22 @@ def parse_spark(path):
     return type_label, "\n".join(note_lines), "\n".join(ctx_lines)
 
 
+def load_voice(name):
+    name = (name or DEFAULT_VOICE).strip()
+    path = os.path.join(VOICES_DIR, f"{name}.md")
+    if os.path.isfile(path):
+        text = open(path, encoding="utf-8").read().strip()
+        if text:
+            return text
+    return HISTORIAN_VOICE
+
+
 def call_model(prompt, model=None):
-    cmd = [HERMES, "-p", PROFILE]
+    if AI_BACKEND == "openai":
+        return _call_openai(prompt, model)
+    cmd = [HERMES]
+    if PROFILE:
+        cmd += ["-p", PROFILE]
     if model:
         cmd += ["-m", model]
     cmd += ["-z", prompt]
@@ -158,10 +207,34 @@ def call_model(prompt, model=None):
     return r.stdout.strip()
 
 
-def _append_blocks(prompt, source, extra):
+def _call_openai(prompt, model):
+    import json
+    import urllib.error
+    import urllib.request
+    url = OA_BASE.rstrip("/") + "/chat/completions"
+    body = json.dumps({
+        "model": model or OA_MODEL or "gpt-4o-mini",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.7,
+    }).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if OA_KEY:
+        headers["Authorization"] = f"Bearer {OA_KEY}"
+    req = urllib.request.Request(url, data=body, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"openai backend failed ({e.code}): {e.read().decode()[:400]}")
+    return data["choices"][0]["message"]["content"].strip()
+
+
+def _append_blocks(prompt, source, extra, voice):
     if source:
         prompt += (f"\n\nAdditional reference material (draw on it to enrich the "
                    f"description; do not invent beyond it):\n{source}")
+    if voice:
+        prompt += f"\n\nStyle:\n{voice}"
     if extra:
         prompt += (f"\n\nAdditional direction from the author: {extra}\n"
                    f"Follow this direction while keeping every rule above.")
@@ -169,7 +242,7 @@ def _append_blocks(prompt, source, extra):
 
 
 def describe(name, note, ctx, extra, subject, focus, source, existing, replace,
-             model=None):
+             model=None, voice=None):
     subject = subject or DEFAULT_FRAME[0]
     focus = focus or DEFAULT_FRAME[1]
     if replace or not existing:
@@ -178,12 +251,12 @@ def describe(name, note, ctx, extra, subject, focus, source, existing, replace,
     else:
         prompt = MERGE_PROMPT.format(name=name, subject=subject,
                                      existing=existing, ctx=ctx or "(none)")
-    return call_model(_append_blocks(prompt, source, extra), model=model)
+    return call_model(_append_blocks(prompt, source, extra, voice), model=model)
 
 
-def restructure(name, existing, model=None):
+def restructure(name, existing, model=None, voice=None):
     prompt = RESTRUCTURE_PROMPT.format(name=name, existing=existing)
-    return call_model(prompt, model=model)
+    return call_model(_append_blocks(prompt, None, None, voice), model=model)
 
 
 DESC_NOTE = ("_AI-generated excerpt (apocryphal): take creative liberties, "
@@ -317,10 +390,10 @@ def build_discord_source(name, user_id, days, grep_terms):
 
 
 def all_note_names(vault):
-    """Titles of canon notes (excluding .sparks and other dotdirs)."""
+    """Titles of canon notes (excluding sparks and other dotdirs)."""
     names = set()
     for root, dirs, files in os.walk(vault):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "sparks"]
         for f in files:
             if f.endswith(".md"):
                 names.add(f[:-3])
@@ -330,7 +403,7 @@ def all_note_names(vault):
 def find_note(title, vault):
     low = title.strip().lower() + ".md"
     for root, dirs, files in os.walk(vault):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "sparks"]
         for f in files:
             if f.lower() == low:
                 return os.path.join(root, f)
@@ -392,7 +465,10 @@ def main():
     ap.add_argument("--restructure", action="store_true",
                     help="reorganize the existing description into cleaner paragraphs")
     ap.add_argument("--model", default=None,
-                    help="override the loregen model for this invocation")
+                    help="override the model for this invocation")
+    ap.add_argument("--voice", default=None,
+                    help=f"voice/persona for the prose (default '{DEFAULT_VOICE}'); "
+                         f"a markdown file of the same name under the voices dir")
     ap.add_argument("-a", "--add", default=None,
                     help="extra prompt direction for the AI")
     ap.add_argument("--discord", default=None,
@@ -420,11 +496,12 @@ def main():
     subject, focus = FRAME.get(type_label, DEFAULT_FRAME)
     head, paragraphs = _description_paragraphs(path)
     existing = "\n\n".join(paragraphs)
+    voice = load_voice(args.voice)
 
     if args.restructure:
         if not paragraphs:
             sys.exit(f"spark '{args.name}' has no description to restructure")
-        result = restructure(args.name, existing, args.model)
+        result = restructure(args.name, existing, args.model, voice)
         print(result)
         if args.write:
             paras = [p.strip() for p in re.split(r"\n{2,}", result) if p.strip()]
@@ -444,7 +521,8 @@ def main():
     source = "\n\n----\n\n".join(source_parts) if source_parts else None
 
     desc = describe(args.name, note, ctx, args.add, subject, focus, source,
-                    existing=existing, replace=args.replace, model=args.model)
+                    existing=existing, replace=args.replace, model=args.model,
+                    voice=voice)
     print(desc)
     if args.write:
         if args.replace:

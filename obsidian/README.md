@@ -2,8 +2,9 @@
 
 A right-sidebar pane that drives the `sparks` CLI from inside Obsidian:
 **Describe**, **Restructure**, and **Commit to map**, with context-sensitive
-fields (replace, extra direction, canon-note references, an optional Discord
-scrape with user id / days / grep), plus a **Dry run** preview.
+fields (a voice/persona dropdown, replace, extra direction, canon-note
+references, an optional Discord scrape with user id / days / grep), plus a
+**Dry run** preview.
 
 Requires the `sparks` CLI (see the repo root `README.md`) and `isDesktopOnly`
 (no mobile — it shells out).
@@ -17,17 +18,20 @@ cp manifest.json main.js styles.css <vault>/.obsidian/plugins/sparks/
 ```
 
 Reload Obsidian, then **Settings → Community plugins → enable "Sparks"**.
-If you also open `.sparks/` as its own vault, copy them into
-`<vault>/.sparks/.obsidian/plugins/sparks/` too — the plugin auto-detects that
+If you also open `sparks/` as its own vault, copy them into
+`<vault>/sparks/.obsidian/plugins/sparks/` too — the plugin auto-detects that
 it is running inside the staging vault and points at the parent.
 
 ## Settings
 
 - **sparks command** — absolute path to the CLI (default `/home/lilith/.local/bin/sparks`).
-- **Canon vault** — where `.sparks/` and canon articles live.
+- **Canon vault** — where `sparks/` and canon articles live.
 - **Map files** — the `map data` directory for "Commit to map".
 - **Default days back** / **default grep** — prefill for the Discord filter.
-- **Model / API** — override the `loregen` model id (blank = the profile's own).
+- **Model** — model id passed via `--model` (blank = the profile / backend default).
+- **Voice** (pane dropdown) — prose style / persona. The **gear** button beside
+  it opens a small manager: create, select, edit, and delete voice profiles
+  (plain `.md` files under `~/.local/share/sparks/voices/`; default: historian).
 
 ## Publishing to the Obsidian community
 

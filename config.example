@@ -1,0 +1,24 @@
+# sparks configuration.
+#
+# Copy this to ~/.local/share/sparks/sparks.env and edit, OR run
+# `sparks setup` to generate it interactively. Every value can also be set as
+# a normal environment variable.
+
+# Where your story vault lives (the folder that will contain the `sparks/` inbox).
+export SPARKS_VAULT="$HOME/Documents/Chronicler/My-Vault"
+
+# AI backend: "hermes" (local CLI) or "openai" (any OpenAI-compatible endpoint).
+export SPARKS_AI="hermes"
+
+# --- when SPARKS_AI=hermes ---
+export SPARKS_HERMES="hermes"
+export SPARKS_PROFILE=""                  # your hermes profile name (blank = hermes default)
+
+# --- when SPARKS_AI=openai ---
+export SPARKS_AI_BASE_URL="https://api.openai.com/v1"
+export SPARKS_AI_KEY=""                  # your API key
+export SPARKS_AI_MODEL="gpt-4o-mini"
+
+# Voices: prose-style descriptions. The default "historian" is built in even if
+# you delete this folder; drop `<name>.md` files here to add more.
+export SPARKS_VOICES_DIR="$HOME/.local/share/sparks/voices"

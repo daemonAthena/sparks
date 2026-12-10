@@ -7,7 +7,7 @@ verbatim) PLUS an apocryphal "Map context" block derived from the map data
 data she authored, but the RELATIONSHIPS are machine-computed, so it is marked
 apocryphal and only becomes canon when she speaks to it during kneading.
 
-Each new/changed note becomes a Spark under <Vault>/.sparks/<era>/ mirroring its
+Each new/changed note becomes a Spark under <Vault>/sparks/<era>/ mirroring its
 canon destination: burgs -> Locations/Cities/, rivers and markers ->
 Locations/Geography/, states -> Locations/States/, anything else -> _unfiled/.
 Events are excluded.
@@ -39,10 +39,11 @@ STATE_DEFAULT = os.path.expanduser(
     "~/.local/state/luminara-sparks/state.json")
 
 # Map data folder slug (lowercased) -> vault era folder name.
-# Scope is deliberately restricted to Luminara-A (Foundation Era) for now:
-# the content and resource model is being worked out here first.
+# Foundation (Luminara-A) and Council (Luminara-C) eras are wired up; Kingdom
+# (Luminara-B) is left out until its content/resource model is settled.
 ERA_BY_SLUG = {
     "luminara-a": "1. Foundation Era",
+    "luminara-c": "3. Council Era",
 }
 
 # Explicit full nation names for states whose own name collides with a city.
@@ -698,7 +699,10 @@ def main():
                 print(f"  (dry-run) would emit {len(emit_keys)} sparks")
             continue
 
-        spark_dir = os.path.join(vault, ".sparks", era)
+        spark_root = os.path.join(vault, "sparks")
+        if not os.path.isdir(spark_root) and os.path.isdir(os.path.join(vault, ".sparks")):
+            spark_root = os.path.join(vault, ".sparks")
+        spark_dir = os.path.join(spark_root, era)
         for k in emit_keys:
             type_label, eid, name, text = notes[k]
             ctx = index.context_for(type_label, eid)

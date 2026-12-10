@@ -1,25 +1,34 @@
 #!/usr/bin/env bash
 # sparks — single entry point for the Luminara capture + description pipeline.
-# Locates its Python library from (in order): $SPARKS_DIR, ~/.local/lib/sparks,
-# /usr/lib/sparks, or the dev checkout ~/Programming/Vibe Code/chronicler.
+# Locates its Python library from (in order): $SPARKS_DIR, ~/.local/share/sparks,
+# /usr/share/sparks, or the dev checkout ~/Programming/Vibe Code/chronicler.
 
 set -uo pipefail
+
+CONFIG="${SPARKS_CONFIG:-$HOME/.local/share/sparks/sparks.env}"
+[[ -f "$CONFIG" ]] && source "$CONFIG"
 
 PY="${PYTHON:-/usr/bin/python3}"
 
 DIR=""
-for d in "${SPARKS_DIR:-}" "$HOME/.local/lib/sparks" "/usr/lib/sparks" \
+for d in "${SPARKS_DIR:-}" "$HOME/.local/share/sparks" "/usr/share/sparks" \
          "$HOME/Programming/Vibe Code/chronicler"; do
   [[ -n "$d" && -f "$d/infer.py" ]] && { DIR="$d"; break; }
 done
 [[ -z "$DIR" ]] && { echo "sparks: cannot locate the sparks library (set SPARKS_DIR)" >&2; exit 1; }
 
 VAULT="${SPARKS_VAULT:-$HOME/Documents/Chronicler/Luminara-Chronicler-Vault}"
-S="$VAULT/.sparks"
+S=""
+for _d in "$VAULT/sparks" "$VAULT/.sparks"; do
+  [[ -d "$_d" ]] && { S="$_d"; break; }
+done
+[[ -z "$S" ]] && S="$VAULT/sparks"
 
 usage() {
   cat <<'EOF'
 sparks — Luminara capture + description
+
+  sparks setup                first-run: write your config + default voice
 
   sparks catch                map + Discord notes -> sparks (diff only)
   sparks catch map            map watcher alone
@@ -31,6 +40,7 @@ sparks — Luminara capture + description
   sparks describe <City>      write an AI description (merges; --replace starts fresh)
   sparks describe <City> -d   print it without writing
   sparks describe <City> -a 'DIRECTION'   extra guidance to the AI
+  sparks describe <City> --voice <name>   select a voice/persona (default historian)
   sparks describe <X> --discord <user-id> [--days N] [--grep T]   use a DM chat as source
   sparks describe <X> --note <title> [--grep T]   reference a canon note as source
   sparks describe             AI description for every city (writes)
@@ -39,9 +49,13 @@ sparks — Luminara capture + description
   sparks scrape <user-id> [--days N]   recover a DM chat with that user
 
   sparks commit <name>          append a spark's description back into the map
+  sparks promote <name>         paste a spark's description into its canon vault note
+  sparks new <person|org> <name>   make a fresh person/organization spark (with --era)
+  sparks capture <title>          capture an existing canon article as a spark
   sparks restructure <name> [-d]   reorganize a description into cleaner paragraphs
 
   sparks list                 what's captured + how many have descriptions
+  sparks voices               list available voice profiles (select with --voice)
   sparks timer <on|off|show>  manage the automatic catch timer
 EOF
 }
@@ -50,6 +64,41 @@ cmd="${1:-}"
 [[ -n "$cmd" ]] && shift
 
 case "$cmd" in
+  setup)
+    CONFIG="${SPARKS_CONFIG:-$HOME/.local/share/sparks/sparks.env}"
+    mkdir -p "$(dirname "$CONFIG")"
+    echo "Sparks setup — press Enter to accept the default in brackets."
+    read -rp "Vault path [$VAULT]: " _v; _v="${_v:-$VAULT}"
+    read -rp "AI backend (hermes|openai) [hermes]: " _b; _b="${_b:-hermes}"
+    {
+      echo "# sparks config"
+      echo "export SPARKS_VAULT=\"$_v\""
+      echo "export SPARKS_AI=\"$_b\""
+    } > "$CONFIG"
+    if [[ "$_b" == "openai" ]]; then
+      read -rp "Base URL [https://api.openai.com/v1]: " _u; _u="${_u:-https://api.openai.com/v1}"
+      read -rp "API key (blank for none): " _k
+      read -rp "Model [gpt-4o-mini]: " _m; _m="${_m:-gpt-4o-mini}"
+      {
+        echo "export SPARKS_AI_BASE_URL=\"$_u\""
+        [[ -n "$_k" ]] && echo "export SPARKS_AI_KEY=\"$_k\""
+        echo "export SPARKS_AI_MODEL=\"$_m\""
+      } >> "$CONFIG"
+    else
+      read -rp "hermes profile [blank = your hermes default]: " _p
+      [[ -n "$_p" ]] && echo "export SPARKS_PROFILE=\"$_p\"" >> "$CONFIG"
+    fi
+    voices="${SPARKS_VOICES_DIR:-$HOME/.local/share/sparks/voices}"
+    mkdir -p "$voices"
+    if [[ ! -f "$voices/historian.md" && -f "$DIR/voices/historian.md" ]]; then
+      cp "$DIR/voices/historian.md" "$voices/historian.md"
+    fi
+    echo "export SPARKS_VOICES_DIR=\"$voices\"" >> "$CONFIG"
+    echo
+    echo "Wrote $CONFIG"
+    echo "Try:  sparks list"
+    ;;
+
   catch)
     case "${1:-}" in
       map) "$PY" "$DIR/spark_watch.py" ;;
@@ -78,6 +127,7 @@ case "$cmd" in
     notes=()
     vault=""
     model=""
+    voice=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         -d|--dry) dry=1 ;;
@@ -97,6 +147,7 @@ case "$cmd" in
         --note) notes+=("${2:-}"); shift ;;
         --vault) vault="${2:-}"; shift ;;
         --model) model="${2:-}"; shift ;;
+        --voice) voice="${2:-}"; shift ;;
         -*) echo "unknown flag: $1" >&2; exit 1 ;;
         *) name="$1" ;;
       esac
@@ -117,6 +168,7 @@ case "$cmd" in
     for n in "${notes[@]}"; do infer_args+=("--note" "$n"); done
     [[ -n "$vault" ]] && infer_args+=("--vault" "$vault")
     [[ -n "$model" ]] && infer_args+=("--model" "$model")
+    [[ -n "$voice" ]] && infer_args+=("--voice" "$voice")
 
     if [[ -n "$name" ]]; then
       "$PY" "$DIR/infer.py" "$name" "${infer_args[@]}"
@@ -144,25 +196,52 @@ case "$cmd" in
     "$PY" "$DIR/map_commit.py" "$name" "$@"
     ;;
 
+  promote)
+    name="${1:-}"
+    [[ -z "$name" ]] && { echo "sparks promote <name> [--dry-run] [--vault DIR]" >&2; exit 1; }
+    shift
+    "$PY" "$DIR/promote.py" "$name" "$@"
+    ;;
+
+  new)
+    type="${1:-}"; name="${2:-}"
+    if [[ -z "$type" || -z "$name" ]]; then
+      echo "sparks new <person|organization> <name> [--note T] [--era E]" >&2
+      exit 1
+    fi
+    shift 2
+    "$PY" "$DIR/spark_new.py" new "$type" "$name" "$@"
+    ;;
+
+  capture)
+    title="${1:-}"
+    [[ -z "$title" ]] && { echo "sparks capture <title> [--type T] [--dry-run] [--vault DIR]" >&2; exit 1; }
+    shift
+    "$PY" "$DIR/spark_new.py" capture "$title" "$@"
+    ;;
+
   restructure)
     name="${1:-}"
-    [[ -z "$name" ]] && { echo "sparks restructure <name> [-d] [--vault DIR] [--model M]" >&2; exit 1; }
+    [[ -z "$name" ]] && { echo "sparks restructure <name> [-d] [--vault DIR] [--model M] [--voice V]" >&2; exit 1; }
     shift
     dry=0
     vault=""
     model=""
+    voice=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         -d|--dry) dry=1 ;;
         --vault) vault="${2:-}"; shift ;;
         --model) model="${2:-}"; shift ;;
+        --voice) voice="${2:-}"; shift ;;
       esac
       shift
     done
     args=(--restructure)
     [[ "$dry" -eq 0 ]] && args+=(--write)
-    [[ -n "$vault" ]] && args+=(--vault "$vault")
-    [[ -n "$model" ]] && args+=(--model "$model")
+    [[ -n "$vault" ]] && args+=("--vault" "$vault")
+    [[ -n "$model" ]] && args+=("--model" "$model")
+    [[ -n "$voice" ]] && args+=("--voice" "$voice")
     "$PY" "$DIR/infer.py" "$name" "${args[@]}"
     ;;
 
@@ -175,6 +254,19 @@ case "$cmd" in
     done
     with_desc=$(grep -rl '## Description' "$S" 2>/dev/null | wc -l)
     echo "with AI description: $with_desc / $total"
+    ;;
+
+  voices)
+    voices_dir="${SPARKS_VOICES_DIR:-$HOME/.local/share/sparks/voices}"
+    echo "voices dir: $voices_dir"
+    n=0
+    for f in "$voices_dir"/*.md; do
+      [[ -f "$f" ]] || continue
+      echo "  $(basename "$f" .md)"
+      n=$((n + 1))
+    done
+    [[ "$n" -eq 0 ]] && echo "  (none yet)"
+    echo "select with:  sparks describe <name> --voice <profile>"
     ;;
 
   timer)

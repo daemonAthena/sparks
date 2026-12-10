@@ -34,3 +34,114 @@
 .sparks-pane .setting-item-control select {
   width: 100%;
 }
+
+/* Voice dropdown + "manage voice profiles" gear, side by side. */
+.sparks-pane .sparks-voice-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sparks-pane .sparks-voice-control select {
+  width: auto;
+  flex: 1;
+}
+.sparks-pane .sparks-voice-gear {
+  flex-shrink: 0;
+}
+
+/* Voice profile manager modal (two columns: list | editor). */
+.sparks-voice-modal {
+  width: min(75vw, 900px);
+  min-width: 540px;
+  min-height: 500px;
+  resize: both;
+  overflow: auto;
+}
+.sparks-voice-modal .sparks-voice-cols {
+  display: flex;
+  gap: 14px;
+  min-height: 420px;
+}
+.sparks-voice-modal .sparks-voice-list {
+  width: 180px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--background-modifier-border);
+  padding-right: 14px;
+  overflow-y: auto;
+}
+.sparks-voice-modal .sparks-voice-item {
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+.sparks-voice-modal .sparks-voice-item:hover {
+  background: var(--background-modifier-hover);
+}
+.sparks-voice-modal .sparks-voice-item.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+.sparks-voice-modal .sparks-voice-add {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sparks-voice-modal .sparks-voice-add input {
+  width: 100%;
+}
+.sparks-voice-modal .sparks-voice-edit {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.sparks-voice-modal .sparks-voice-textarea {
+  width: 100%;
+  flex: 1;
+  min-height: 280px;
+  resize: vertical;
+}
+.sparks-voice-modal .sparks-voice-btns {
+  display: flex;
+  gap: 8px;
+}
+.sparks-voice-modal .sparks-voice-hint,
+.sparks-voice-modal .sparks-voice-note {
+  color: var(--text-muted);
+}
+.sparks-voice-modal .sparks-voice-note {
+  font-size: var(--font-smaller);
+  margin-top: -4px;
+}
+
+/* "Add voice" text-entry prompt. */
+.sparks-prompt-input {
+  width: 100%;
+}
+.sparks-prompt-btns {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  justify-content: flex-end;
+}
+
+/* Full-panel rendered spark preview. */
+.sparks-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  margin-bottom: 12px;
+}
+.sparks-preview-back {
+  cursor: pointer;
+}
+.sparks-preview-title {
+  font-weight: 600;
+}
+.sparks-preview-empty {
+  color: var(--text-muted);
+}

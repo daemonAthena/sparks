@@ -31,7 +31,9 @@ MARKER = "<p><strong>[spark description]</strong></p>"
 
 
 def find_spark(name, vault):
-    base = os.path.join(vault, ".sparks")
+    base = os.path.join(vault, "sparks")
+    if not os.path.isdir(base):
+        base = os.path.join(vault, ".sparks")
     if not os.path.isdir(base):
         return None, None
     for root, _d, files in os.walk(base):
@@ -107,7 +109,7 @@ def main():
 
     path, text = find_spark(args.name, args.vault)
     if not path:
-        sys.exit(f"no spark named '{args.name}' under .sparks/")
+        sys.exit(f"no spark named '{args.name}' under sparks/")
 
     fm = frontmatter(text)
     type_label = fm.get("type")

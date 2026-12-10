@@ -3,7 +3,7 @@
 
 Exports a Discord channel since a saved high-water mark, filters to the
 author's own messages (configurable), and drops each new message as an
-unfiled Spark in <vault>/.sparks/_unfiled/. Era routing is a knead-time
+unfiled Spark in <vault>/sparks/_unfiled/. Era routing is a knead-time
 decision, so Discord sparks are not era-tagged.
 
 Usage:
@@ -178,7 +178,10 @@ def main():
             print(f"  (dry-run) would emit {len(keep)} sparks")
         return
 
-    spark_dir = os.path.join(vault, ".sparks", "_unfiled")
+    spark_root = os.path.join(vault, "sparks")
+    if not os.path.isdir(spark_root) and os.path.isdir(os.path.join(vault, ".sparks")):
+        spark_root = os.path.join(vault, ".sparks")
+    spark_dir = os.path.join(spark_root, "_unfiled")
     emitted = 0
     dashes = 0
     for m in keep:
